@@ -11,6 +11,7 @@ from supervisor.models import SupervisorResponse
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status
+import logging
 
 TRIGRAM_THRESHOLD = 0.45   # similarity threshold for trigram match
 DIFFLIB_CUTOFF = 0.75       # fallback similarity threshold for difflib
@@ -23,6 +24,7 @@ class ChatAPIView(APIView):
     """
 
     def post(self, request):
+
         customer_id = request.data.get("customer_id")
         question = (request.data.get("question") or "").strip()
 
@@ -134,7 +136,7 @@ class ChatFollowUpAPIView(APIView):
     Returns the supervisor answer if available.
     """
 
-    def get(self, request, request_id):
+    def get(self, request, request_id, *args, **kwargs):
         from agent.models import AIResponse
         from request.models import Request
 
@@ -143,17 +145,179 @@ class ChatFollowUpAPIView(APIView):
         except Request.DoesNotExist:
             return Response({"detail": "Invalid request ID"}, status=status.HTTP_404_NOT_FOUND)
 
-        # If supervisor has already resolved the request
+        # ✅ Force response as JSON only
+        request.accepted_renderer = None
+        request.accepted_media_type = 'application/json'
+
+        # ✅ Supervisor has answered
         if req.status == "RESOLVED":
             ai_response = AIResponse.objects.filter(request=req).first()
             if ai_response:
                 return Response(
                     {"answer": ai_response.answer_text, "source": "supervisor"},
-                    status=status.HTTP_200_OK
+                    status=status.HTTP_200_OK,
+                    content_type="application/json"
                 )
 
         # Still pending
         return Response(
             {"answer": "Still waiting for supervisor…", "source": "pending"},
-            status=status.HTTP_202_ACCEPTED
+            status=status.HTTP_202_ACCEPTED,
+            content_type="application/json"
         )
+
+
+# --- LiveKit Token Generation ---
+from rest_framework.decorators import api_view
+from rest_framework.response import Response
+import os, uuid
+from livekit import api
+
+
+@api_view(["GET"])
+def generate_livekit_token(request):
+  LIVEKIT_URL = os.getenv("LIVEKIT_URL", "wss://frontdesk-g6uqpour.livekit.cloud")
+  identity = f"caller-{uuid.uuid4().hex[:6]}"
+  room_name = request.GET.get("room", "salon-room")
+
+  token = api.AccessToken(os.getenv('LIVEKIT_API_KEY'), os.getenv('LIVEKIT_API_SECRET')) \
+    .with_identity(identity) \
+    .with_name("my name") \
+    .with_grants(api.VideoGrants(
+        room_join=True,
+        room=room_name,
+    ))
+
+  return Response({
+        "token": token.to_jwt(),
+        "wsUrl": LIVEKIT_URL,
+        "room": room_name,
+        "identity": identity
+    })
+
+# @api_view(["GET"])
+# def generate_livekit_token(request):
+#     """
+#     Generates a LiveKit token for joining a voice room with full permissions.
+#     """
+
+#     LIVEKIT_API_KEY = os.getenv("LIVEKIT_API_KEY")
+#     LIVEKIT_API_SECRET = os.getenv("LIVEKIT_API_SECRET")
+#     LIVEKIT_URL = os.getenv("LIVEKIT_URL", "wss://frontdesk-g6uqpour.livekit.cloud")
+
+#     if not LIVEKIT_API_KEY or not LIVEKIT_API_SECRET:
+#         return Response({"error": "Missing LiveKit API credentials."}, status=500)
+
+#     try:
+#         # Import with multiple fallbacks
+#         try:
+#             from livekit.api import AccessToken, VideoGrants
+#         except ImportError:
+#             from livekit import api
+#             AccessToken = api.AccessToken
+#             VideoGrants = api.VideoGrants
+
+#         identity = f"caller-{uuid.uuid4().hex[:6]}"
+#         room_name = request.GET.get("room", "salon-room")
+
+#         print(f"👤 Creating token for identity: {identity}, room: {room_name}")
+#         print(f"🔑 API Key: {LIVEKIT_API_KEY[:15]}...")
+
+#         # Method 1: Try with VideoGrants as a separate object
+#         try:
+#             token = AccessToken(LIVEKIT_API_KEY, LIVEKIT_API_SECRET)
+#             token.identity = identity
+#             token.name = identity
+            
+#             # Create grants
+#             grants = VideoGrants(
+#                 room_join=True,
+#                 room=room_name,
+#                 can_publish=True,
+#                 can_subscribe=True,
+#                 can_publish_data=True,
+#             )
+            
+#             # Try different attribute names
+#             if hasattr(token, 'video_grant'):
+#                 token.video_grant = grants
+#             elif hasattr(token, 'video'):
+#                 token.video = grants
+#             elif hasattr(token, 'grants'):
+#                 token.grants = grants
+#             else:
+#                 # Manual attribute setting
+#                 token.video = grants
+            
+#             jwt = token.to_jwt()
+            
+#             # Verify the token has grants by checking length
+#             # A token without grants is shorter
+#             if len(jwt) < 150:
+#                 raise ValueError("Token seems to be missing grants (too short)")
+            
+#             print(f"✅ Token generated with method 1")
+#             print(f"📝 Token length: {len(jwt)} chars")
+            
+#         except Exception as e1:
+#             print(f"⚠️ Method 1 failed: {e1}")
+            
+#             # Method 2: Use with_grants or add_grants if available
+#             try:
+#                 token = AccessToken(LIVEKIT_API_KEY, LIVEKIT_API_SECRET)
+#                 token.identity = identity
+#                 token.name = identity
+                
+#                 grants = VideoGrants(
+#                     room_join=True,
+#                     room=room_name,
+#                     can_publish=True,
+#                     can_subscribe=True,
+#                     can_publish_data=True,
+#                 )
+                
+#                 if hasattr(token, 'with_grants'):
+#                     token = token.with_grants(video=grants)
+#                 elif hasattr(token, 'add_grant'):
+#                     token.add_grant(grants)
+#                 else:
+#                     raise ValueError("No method to add grants found")
+                
+#                 jwt = token.to_jwt()
+#                 print(f"✅ Token generated with method 2")
+                
+#             except Exception as e2:
+#                 print(f"⚠️ Method 2 also failed: {e2}")
+                
+#                 # Method 3: Direct instantiation with grants
+#                 grants = VideoGrants(
+#                     room_join=True,
+#                     room=room_name,
+#                     can_publish=True,
+#                     can_subscribe=True,
+#                     can_publish_data=True,
+#                 )
+                
+#                 token = AccessToken(
+#                     api_key=LIVEKIT_API_KEY,
+#                     api_secret=LIVEKIT_API_SECRET,
+#                     identity=identity,
+#                     name=identity,
+#                     grants=grants
+#                 )
+                
+#                 jwt = token.to_jwt()
+#                 print(f"✅ Token generated with method 3")
+
+#         return Response({
+#             "token": jwt,
+#             "wsUrl": LIVEKIT_URL,
+#             "room": room_name,
+#             "identity": identity
+#         })
+
+#     except Exception as e:
+#         print(f"❌ All methods failed: {e}")
+#         import traceback
+#         traceback.print_exc()
+#         return Response({"error": str(e)}, status=500)

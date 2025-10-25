@@ -4,8 +4,7 @@ from django.views.generic import TemplateView
 from django.conf import settings
 from django.conf.urls.static import static
 from humanloop.views import api_index
-from humanloop.api_views import ChatAPIView
-from humanloop.api_views import ChatFollowUpAPIView
+from humanloop.api_views import ChatAPIView,ChatFollowUpAPIView, generate_livekit_token
 
 urlpatterns = [
     path('admin/', admin.site.urls),
@@ -17,7 +16,8 @@ urlpatterns = [
     path('api/', include('supervisor.urls')),
     path('api/', include('kb.urls')),
     path('api/chat/', ChatAPIView.as_view(), name='chat'),
-    path('api/chat/followup/<int:request_id>/', ChatFollowUpAPIView.as_view(), name='chat-followup'),
+    path("api/chat/followup/<int:request_id>/", ChatFollowUpAPIView.as_view(), name="chat-followup"),
+    path("api/generate-livekit-token/", generate_livekit_token),
 ]
 
 # ✅ Serve static build files properly during development
@@ -31,3 +31,5 @@ urlpatterns += [
     re_path(r'^$', TemplateView.as_view(template_name='index.html')),
     re_path(r'^(?!assets/).*$', TemplateView.as_view(template_name='index.html')),
 ]
+
+
